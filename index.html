@@ -58,15 +58,18 @@ const CATS = [
   {n:'Зээлийн төлөлт', c:'#4f80ee', k:['zeel','loan','leasing']},
   {n:'Бусад шилжүүлэг', c:'#a259ec', k:[]}
 ];
-const S = {tx:[], period:'month', tok:null};
+const S = {tx:[], rules:{}, period:'month', tok:null};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = n => Math.round(n).toLocaleString('en-US') + ' ₮';
 const ymd = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
 const isExp = t => /zarlaga/i.test(t.type || '');
-const guess = t => { const s = (t.note || '').toLowerCase(); return (CATS.find(c => c.k.some(k => s.includes(k))) || CATS[4]).n; };
-const catOf = t => t.category || guess(t);
-const colorOf = n => (CATS.find(c => c.n === n) || CATS[4]).c;
+const UNC = 'Ангилаагүй';
+const guess = t => { const s = (t.note || '').toLowerCase(); return (CATS.find(c => c.k.some(k => s.includes(k))) || {n:UNC}).n; };
+const keyOf = t => String(t.note || '').toLowerCase().replace(/\d+/g, '').replace(/\s+/g, ' ').trim();
+const catOf = t => t.category || S.rules[keyOf(t)] || guess(t);
+const colorOf = n => (CATS.find(c => c.n === n) || {c:'#6b7686'}).c;
+const opts = cur => (cur === UNC ? '<option selected disabled>' + UNC + '</option>' : '') + CATS.map(c => `<option${c.n === cur ? ' selected' : ''}>${c.n}</option>`).join('');
 
 function inRange(t) {
   const d = t.tx_date || '', now = new Date(), today = ymd(now);
@@ -89,10 +92,20 @@ async function load() {
   const r = await fetch(SB_URL + '/rest/v1/transactions?select=id,amount,type,tx_date,note,category&order=tx_date.desc,id.desc&limit=2000', {headers:H()});
   if (!r.ok) throw new Error('load');
   S.tx = await r.json();
+  S.rules = {};
+  try { const r2 = await fetch(SB_URL + '/rest/v1/category_rules?select=key,category', {headers:H()});
+    if (r2.ok) (await r2.json()).forEach(x => S.rules[x.key] = x.category); } catch (e) {}
 }
 
+async function saveRule(key, name) {
+  if (!key) return;
+  S.rules[key] = name;
+  await fetch(SB_URL + '/rest/v1/category_rules?on_conflict=key', {method:'POST',
+    headers:{...H(), Prefer:'resolution=merge-duplicates,return=minimal'}, body:JSON.stringify([{key, category:name}])});
+}
+async function setRule(key, name) { render(); await saveRule(key, name); render(); }
 async function setCat(id, name) {
-  const t = S.tx.find(x => x.id == id); if (t) t.category = name;
+  const t = S.tx.find(x => x.id == id); if (t) { t.category = name; saveRule(keyOf(t), name); }
   await fetch(SB_URL + '/rest/v1/transactions?id=eq.' + id, {method:'PATCH', headers:H(), body:JSON.stringify({category:name})});
   render();
 }
@@ -118,6 +131,12 @@ function render() {
   exps.forEach(t => { const c = catOf(t); by[c] = (by[c] || 0) + Number(t.amount); });
   const rows = Object.entries(by).sort((a, b) => b[1] - a[1]);
 
+  const g = {};
+  S.tx.filter(isExp).forEach(t => { if (catOf(t) === UNC) { const k = keyOf(t); g[k] = g[k] || {n:t.note, c:0, s:0}; g[k].c++; g[k].s += Number(t.amount); } });
+  const unc = Object.entries(g);
+  const inbox = unc.length ? `<h2>Ангилах (${unc.length})</h2>` + unc.slice(0, 10).map(([k, v]) =>
+    `<div class="tx"><div class="top"><span>${esc(v.n)}</span><b>${fmt(v.s)}</b></div><div class="nt">${v.c} гүйлгээ</div>
+    <select data-k="${esc(k)}"><option value="">Сонгох...</option>${CATS.map(c => `<option>${c.n}</option>`).join('')}</select></div>`).join('') : '';
   const R = 70, C = 2 * Math.PI * R; let off = 0;
   const arcs = rows.map(([n, v]) => { const len = v / exp * C;
     const s = `<circle cx="100" cy="100" r="${R}" fill="none" stroke="${colorOf(n)}" stroke-width="26" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 100 100)"/>`;
@@ -132,6 +151,7 @@ function render() {
   <div class="card"><div class="lbl">Үлдэгдэл</div><div class="big">${fmt(inc - exp)}</div>
     <div class="row2"><div><span class="lbl inc">↙ Орлого</span><b class="inc">${fmt(inc)}</b></div>
     <div><span class="lbl exp">↗ Зарлага</span><b class="exp">${fmt(exp)}</b></div></div></div>
+  ${inbox}
   <h2>Мөнгө хаашаа урсав?</h2>
   ${rows.length ? `<div class="chart"><svg viewBox="0 0 200 200">${arcs}
     <text x="100" y="94" text-anchor="middle" fill="#8b97a8" font-size="13">Нийт зарлага</text>
@@ -144,11 +164,12 @@ function render() {
   ${list.length ? list.slice(0, 40).map(t => `<div class="tx"><div class="top"><span>${esc(t.tx_date)}</span>
     <b class="${isExp(t) ? 'exp' : 'inc'}">${isExp(t) ? '−' : '+'}${fmt(t.amount)}</b></div>
     <div class="nt">${esc(t.note)}</div>
-    ${isExp(t) ? `<select data-id="${t.id}">${CATS.map(c => `<option${c.n === catOf(t) ? ' selected' : ''}>${c.n}</option>`).join('')}</select>` : ''}</div>`).join('')
+    ${isExp(t) ? `<select data-id="${t.id}">${opts(catOf(t))}</select>` : ''}</div>`).join('')
   : '<div class="empty">Гүйлгээ алга</div>'}`;
 
   document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { S.period = b.dataset.p; render(); });
   document.querySelectorAll('select[data-id]').forEach(s => s.onchange = () => setCat(s.dataset.id, s.value));
+  document.querySelectorAll('select[data-k]').forEach(s => s.onchange = () => s.value && setRule(s.dataset.k, s.value));
 }
 
 (async () => {
