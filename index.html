@@ -81,7 +81,8 @@ const CATS = [
   {n:'Бусад шилжүүлэг', c:'#a259ec', i:'swap', k:[]}
 ];
 const UNC = 'Ангилаагүй';
-const S = {tx:[], bals:[], gaps:[], rules:{}, period:'month', page:'home', adding:false, tok:null};
+const TRF = 'Дотоод шилжүүлэг';
+const S = {tx:[], bals:[], gaps:[], acct:'all', rules:{}, period:'month', page:'home', adding:false, tok:null};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = n => Math.round(n).toLocaleString('en-US') + ' ₮';
@@ -93,7 +94,8 @@ const guess = t => { const s = (t.note || '').toLowerCase(); return (CATS.find(c
 const keyOf = t => String(t.note || '').toLowerCase().replace(/\d+/g, '').replace(/\s+/g, ' ').trim();
 const catOf = t => t.category || S.rules[keyOf(t)] || guess(t);
 const co = n => CATS.find(c => c.n === n) || {c:'#6b7686', i:'q'};
-const opts = cur => (cur === UNC ? '<option selected disabled>' + UNC + '</option>' : '') + CATS.map(c => `<option${c.n === cur ? ' selected' : ''}>${c.n}</option>`).join('');
+const isTrf = t => catOf(t) === TRF;
+const opts = cur => (cur === UNC ? '<option selected disabled>' + UNC + '</option>' : '') + CATS.map(c => `<option${c.n === cur ? ' selected' : ''}>${c.n}</option>`).join('') + `<option${cur === TRF ? ' selected' : ''}>${TRF}</option>`;
 
 function inRange(t) {
   const d = t.tx_date || '', today = todayUB();
@@ -129,8 +131,9 @@ async function saveRule(key, name) {
 }
 async function setRule(key, name) { render(); await saveRule(key, name); render(); }
 async function setCat(id, name) {
-  const t = S.tx.find(x => x.id == id); if (t) { t.category = name; saveRule(keyOf(t), name); }
-  await fetch(SB_URL + '/rest/v1/transactions?id=eq.' + id, {method:'PATCH', headers:H(), body:JSON.stringify({category:name})});
+  const t = S.tx.find(x => x.id == id); const val = name === 'Орлого' ? null : name;
+  if (t) { t.category = val; if (val && val !== TRF) saveRule(keyOf(t), val); }
+  await fetch(SB_URL + '/rest/v1/transactions?id=eq.' + id, {method:'PATCH', headers:H(), body:JSON.stringify({category:val})});
   render();
 }
 
@@ -147,16 +150,20 @@ function loginView(msg) {
 }
 
 function render() {
-  const okTx = S.tx.filter(t => (t.parse_status || 'ok') === 'ok' && t.amount != null);
+  const okAll = S.tx.filter(t => (t.parse_status || 'ok') === 'ok' && t.amount != null);
+  const accts = [...new Set(S.bals.map(b => b.account_mask))];
+  if (S.acct !== 'all' && !accts.includes(S.acct)) S.acct = 'all';
+  const okTx = S.acct === 'all' ? okAll : okAll.filter(t => t.account_mask === S.acct);
   const review = S.tx.filter(t => t.parse_status === 'review' || t.parse_status === 'error');
   const list = okTx.filter(inRange);
-  const inc = list.filter(t => !isExp(t)).reduce((s, t) => s + mi(t.amount), 0) / 100;
-  const exps = list.filter(isExp);
+  const inc = list.filter(t => !isExp(t) && !isTrf(t)).reduce((s, t) => s + mi(t.amount), 0) / 100;
+  const exps = list.filter(t => isExp(t) && !isTrf(t));
   const exp = exps.reduce((s, t) => s + mi(t.amount), 0) / 100;
   const by = {};
   exps.forEach(t => { const c = catOf(t); by[c] = (by[c] || 0) + mi(t.amount); });
   const rows = Object.entries(by).map(([n, v]) => [n, v / 100]).sort((a, b) => b[1] - a[1]);
-  const bal = S.bals.reduce((s, b) => s + mi(b.balance), 0) / 100;
+  const shown = S.acct === 'all' ? S.bals : S.bals.filter(b => b.account_mask === S.acct);
+  const bal = shown.reduce((s, b) => s + mi(b.balance), 0) / 100;
   const gapSum = S.gaps.reduce((s, g) => s + Math.abs(mi(g.gap)), 0) / 100;
   const warn = (review.length ? `<div class="card" style="margin-top:12px;border:1px solid #e3b341">⚠ ${review.length} SMS задрахгүй байна. Гүйлгээ таб дээр шалгана уу.</div>` : '')
     + (S.gaps.length ? `<div class="card" style="margin-top:12px;border:1px solid #e68a8a">⚠ Дутуу гүйлгээ байж магадгүй: ${S.gaps.length} удаа, нийт ${fmt(gapSum)} зөрүү.</div>` : '');
@@ -174,7 +181,7 @@ function render() {
     const arcs = rows.map(([n, v]) => { const len = v / exp * C;
       const s = `<circle cx="100" cy="100" r="${R}" fill="none" stroke="${co(n).c}" stroke-width="26" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 100 100)"/>`;
       off += len; return s; }).join('');
-    body = `<div class="card"><div class="lbl">Дансны үлдэгдэл</div><div class="big">${S.bals.length ? fmt(bal) : '—'}</div><div class="lbl" style="margin:-8px 0 14px">${S.bals.length ? 'Банкны сүүлийн SMS • ' + esc(S.bals.map(b => b.tx_date).sort().pop()) : 'SMS-ээс үлдэгдэл хараахан ороогүй'}</div>
+    body = `<div class="card"><div class="lbl">Дансны үлдэгдэл</div><div class="big">${S.bals.length ? fmt(bal) : '—'}</div><div class="lbl" style="margin:-8px 0 14px">${S.bals.length ? 'Банкны сүүлийн SMS • ' + esc(S.bals.map(b => b.tx_date).sort().pop()) : 'SMS-ээс үлдэгдэл хараахан ороогүй'}</div>${S.acct === 'all' && S.bals.length > 1 ? '<div style="margin:0 0 14px">' + S.bals.map(b => `<div class="lbl" style="display:flex;justify-content:space-between"><span>${esc(b.account_mask)}</span><b style="color:#f2f5f9">${fmt(b.balance)}</b></div>`).join('') + '</div>' : ''}
       <div class="row2"><div><span class="lbl inc">↙ Орлого</span><b class="inc">${fmt(inc)}</b></div>
       <div><span class="lbl exp">↗ Зарлага</span><b class="exp">${fmt(exp)}</b></div></div><div class="lbl" style="margin-top:14px">Цэвэр урсгал: <b>${fmt(inc - exp)}</b></div></div>${warn}${inbox}
       <h2>Мөнгө хаашаа урсав?</h2>
@@ -193,9 +200,9 @@ function render() {
       <div class="err" id="fe"></div><button class="go">Хадгалах</button></form>` : '';
     body = `<div class="ph"><h2>Гүйлгээ</h2><button class="go" id="add">${S.adding ? 'Хаах' : '+ Нэмэх'}</button></div>${form}${reviewHtml}
       ${list.length ? list.slice(0, 100).map(t => `<div class="tx"><div class="top"><span>${esc(t.tx_date)}</span>
-        <b class="${isExp(t) ? 'exp' : 'inc'}">${isExp(t) ? '−' : '+'}${fmt(t.amount)}</b></div>
+        <b class="${isTrf(t) ? '' : isExp(t) ? 'exp' : 'inc'}">${isTrf(t) ? '⇄ ' : ''}${isExp(t) ? '−' : '+'}${fmt(t.amount)}</b></div>
         <div class="nt">${esc(t.note)}</div>
-        ${isExp(t) ? `<select data-id="${t.id}">${opts(catOf(t))}</select>` : ''}</div>`).join('') : '<div class="empty">Гүйлгээ алга</div>'}`;
+        ${isExp(t) ? `<select data-id="${t.id}">${opts(catOf(t))}</select>` : `<select data-id="${t.id}"><option${isTrf(t) ? '' : ' selected'}>Орлого</option><option${isTrf(t) ? ' selected' : ''}>${TRF}</option></select>`}</div>`).join('') : '<div class="empty">Гүйлгээ алга</div>'}`;
   } else {
     const max = rows.length ? rows[0][1] : 1;
     body = `<h2>Зарлагын тайлан</h2>` + (rows.length ? rows.map(([n, v]) =>
@@ -207,9 +214,10 @@ function render() {
   const nav = [['home','Нүүр','home'],['tx','Гүйлгээ','list'],['rep','Тайлан','chart']].map(([k, l, i]) =>
     `<button class="${S.page === k ? 'on' : ''}" data-pg="${k}">${ico(i, 'currentColor', 28)}<span>${l}</span></button>`).join('');
   $('app').innerHTML = `<div class="hd">${ico('wallet','#5fd6a0',32)}<h1>Миний мөнгө</h1>${ico('bell','#f2f5f9',28)}</div>
-    <div class="sub">ХасБанк • Автомат бүртгэл</div><div class="tabs">${tabs}</div>${body}<nav><div>${nav}</div></nav>`;
+    <div class="sub">ХасБанк • Автомат бүртгэл</div><div class="tabs">${tabs}</div>${accts.length > 1 ? '<div class="tabs" style="margin-top:0;flex-wrap:wrap">' + [['all', 'Бүх данс'], ...accts.map(a => [a, a])].map(([k, l]) => `<button class="${S.acct === k ? 'on' : ''}" data-ac="${esc(k)}">${esc(l)}</button>`).join('') + '</div>' : ''}${body}<nav><div>${nav}</div></nav>`;
 
   document.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { S.period = b.dataset.p; render(); });
+  document.querySelectorAll('[data-ac]').forEach(b => b.onclick = () => { S.acct = b.dataset.ac; render(); });
   document.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => { S.page = b.dataset.pg; S.adding = false; render(); scrollTo(0, 0); });
   document.querySelectorAll('select[data-id]').forEach(s => s.onchange = () => setCat(s.dataset.id, s.value));
   document.querySelectorAll('select[data-k]').forEach(s => s.onchange = () => s.value && setRule(s.dataset.k, s.value));
